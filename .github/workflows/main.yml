@@ -1,0 +1,69 @@
+name: Build lvgl_micropython for ESP32-S3 (robust)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:release-v5.4   # IDF 5.4 toolchains preinstalled
+
+    steps:
+      - name: Checkout kdschlosser fork with submodules
+        uses: actions/checkout@v4
+        with:
+          repository: lvgl-micropython/lvgl_micropython
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Sanity
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 --version
+          ls -la
+          test -f make.py
+
+      # Use the repo's ESP-IDF, not the container's, to match this fork.
+      - name: Install repo ESP-IDF tools (lib/esp-idf)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          unset IDF_PYTHON_ENV_PATH || true
+          ./lib/esp-idf/install.sh esp32,esp32s3
+
+      - name: Export repo ESP-IDF env + ensure Python deps
+        shell: bash
+        run: |
+          set -euxo pipefail
+          source ./lib/esp-idf/export.sh
+          idf.py --version
+          python3 -m pip install --upgrade pip click
+
+      - name: Build firmware (try default, then PSRAM variant)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          source ./lib/esp-idf/export.sh
+
+          # Build mpy-cross + submodules + firmware
+          # Try plain generic first; if that fails, try SPIRAM_OCT variant.
+          if ! python3 make.py esp32 -mpy_cross -submodules BOARD=ESP32_GENERIC_S3; then
+            echo "Fallback: trying SPIRAM_OCT variant..."
+            python3 make.py esp32 -mpy_cross -submodules BOARD=ESP32_GENERIC_S3 BOARD_VARIANT=SPIRAM_OCT
+          fi
+
+          echo "Listing build dirs under ports/esp32:"
+          ls -la ports/esp32 || true
+          find ports/esp32 -maxdepth 2 -type d -print || true
+          echo "Searching for firmware.bin:"
+          find ports/esp32 -name firmware.bin -print
+
+      - name: Upload firmware artifact (any firmware.bin found)
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: |
+            ports/esp32/**/firmware.bin
+          if-no-files-found: error
